@@ -1,0 +1,413 @@
+#!/usr/bin/env python
+
+import yt_dlp
+import sys
+import os
+import re
+import glob
+import urllib.request
+import urllib.parse
+import json
+import time
+import subprocess
+
+DOWNLOAD_DIR = '/storage/emulated/0/Download'
+
+ROBUST_OPTS = {
+    'ignoreerrors': True,          
+    'retries': 15,                 
+    'fragment_retries': 15,        
+    'source_address': '0.0.0.0',   
+    'quiet': True,
+    'no_warnings': True
+}
+
+if not os.path.exists(DOWNLOAD_DIR):
+    print(f"\n❌ Peringatan: Folder {DOWNLOAD_DIR} tidak ditemukan.")
+    print("Pastikan sudah menjalankan 'termux-setup-storage'.")
+    sys.exit()
+
+def clear_screen():
+    os.system('clear' if os.name == 'posix' else 'cls')
+
+def get_platform_folder(extractor_name):
+    ext = str(extractor_name).lower()
+    if 'tiktok' in ext: return 'TikTok'
+    if 'instagram' in ext: return 'Instagram'
+    if 'facebook' in ext or 'fb' in ext: return 'Facebook'
+    if 'youtube' in ext: return 'YouTube'
+    if 'twitter' in ext or 'x' in ext: return 'Twitter'
+    if 'pornhub' in ext or 'ph' in ext: return 'PornHub'
+    return 'Video Lainnya'
+
+def scan_media(file_path):
+    try:
+        real_path = os.path.realpath(file_path)
+        try: os.chmod(real_path, 0o664)
+        except: pass
+            
+        subprocess.Popen(['termux-media-scan', real_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        safe_uri = "file://" + urllib.parse.quote(real_path, safe='/')
+        subprocess.Popen(['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', safe_uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except: pass
+
+def force_remux_mp4(file_path):
+    if not file_path.lower().endswith('.mp4'): return
+    temp_path = file_path + ".temp.mp4"
+    try:
+        cmd = ['ffmpeg', '-y', '-i', file_path, '-c', 'copy', '-map', '0', '-movflags', '+faststart', temp_path]
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.path.exists(temp_path) and os.path.getsize(temp_path) > 1024:
+            os.remove(file_path)
+            os.rename(temp_path, file_path)
+    except: pass
+
+def processing_image_square(image_path):
+    try:
+        from PIL import Image
+        img = Image.open(image_path)
+        if img.mode != 'RGB': img = img.convert('RGB')
+        width, height = img.size
+        if width != height:
+            new_dim = min(width, height)
+            left = (width - new_dim)/2; top = (height - new_dim)/2
+            right = (width + new_dim)/2; bottom = (height + new_dim)/2
+            img = img.crop((left, top, right, bottom))
+        img.save(image_path, format='JPEG', quality=95)
+        return True
+    except: return False
+
+def clean_filename(title):
+    title = re.sub(r'[\x00-\x1f\x7f-\x9f]', '', title)
+    safe_title = re.sub(r'[\\/*?:"<>|\n\r]', '', title)
+    return safe_title.strip()[:150]
+
+def build_search_query(info, final_title):
+    track_name = info.get('track') or final_title
+    artist_name = info.get('artist') or info.get('creator') or info.get('channel') or info.get('uploader') or ""
+    
+    artist_name = re.sub(r'(?i)\s*-\s*topic$', '', artist_name).strip()
+    artist_name = re.sub(r'(?i)vevo$', '', artist_name).strip()
+    
+    if artist_name.lower() in track_name.lower():
+        query = track_name
+    else:
+        query = f"{artist_name} {track_name}".strip()
+        
+    query = re.sub(r'(?i)\(.*?official.*?\)', '', query)
+    query = re.sub(r'(?i)\(.*?lyric.*?\)', '', query)
+    query = re.sub(r'(?i)\(.*?audio.*?\)', '', query)
+    query = re.sub(r'(?i)\[.*?\]', '', query)
+    return query.strip()
+
+def download_video():
+    clear_screen()
+    print("="*45)
+    print("🎬 UNDUH VIDEO 🎬")
+    print("="*45)
+    url = input("Masukkan URL Video: ").strip()
+    print("\n🔍 Mengambil informasi, harap tunggu...")
+    
+    info = None
+    for attempt in range(1, 4):
+        try:
+            ydl_opts_info = ROBUST_OPTS.copy()
+            with yt_dlp.YoutubeDL(ydl_opts_info) as ydl:
+                info = ydl.extract_info(url, download=False)
+                if info: break
+        except Exception:
+            if attempt == 3:
+                print("❌ Gagal mengambil informasi video setelah 3 percobaan.")
+                return
+            time.sleep(2)
+
+    try:
+        extractor = info.get('extractor', '').lower()
+        extractor_key = info.get('extractor_key', extractor)
+        is_youtube = 'youtube' in extractor
+        
+        folder_name = get_platform_folder(extractor_key)
+        target_dir = os.path.join(DOWNLOAD_DIR, folder_name)
+        os.makedirs(target_dir, exist_ok=True)
+        
+        if is_youtube:
+            formats = info.get('formats', [])
+            resolutions = sorted(list(set(f.get('height') for f in formats if f.get('vcodec') != 'none' and f.get('height'))), reverse=True)
+            format_str = 'bestvideo+bestaudio/best'
+            
+            if resolutions:
+                print(f"\n=== Resolusi Tersedia ===")
+                for i, r in enumerate(resolutions): print(f"{i+1}. {r}p")
+                pilihan = input("\nPilih nomor resolusi (Enter untuk tertinggi): ")
+                if pilihan.isdigit() and 1 <= int(pilihan) <= len(resolutions):
+                    format_str = f'bestvideo[height<={resolutions[int(pilihan) - 1]}]+bestaudio/best[height<={resolutions[int(pilihan) - 1]}]/best'
+
+            print(f"\n⏳ Memulai pengunduhan...")
+            ydl_opts_download = ROBUST_OPTS.copy()
+            ydl_opts_download.update({
+                'format': format_str,
+                'outtmpl': os.path.join(target_dir, '%(title).150s.%(ext)s'),
+                'merge_output_format': 'mp4',
+                'writethumbnail': True,
+                'postprocessors': [
+                    {'key': 'FFmpegMetadata', 'add_metadata': True},
+                    {'key': 'FFmpegVideoConvertor', 'preferedformat': 'mp4'},
+                    {'key': 'EmbedThumbnail', 'already_have_thumbnail': False}
+                ]
+            })
+        else:
+            print(f"\n⏳ Memulai pengunduhan...")
+            ydl_opts_download = ROBUST_OPTS.copy()
+            ydl_opts_download.update({
+                'format': 'best[ext=mp4]/best', 
+                'outtmpl': os.path.join(target_dir, '%(title).150s.%(ext)s'),
+            })
+
+        for attempt in range(1, 4):
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts_download) as ydl:
+                    dl_info = ydl.extract_info(url, download=True)
+                    entries = dl_info.get('entries', [dl_info])
+                    
+                    for entry in entries:
+                        if entry:
+                            raw_path = ydl.prepare_filename(entry)
+                            if is_youtube:
+                                final_mp4 = os.path.splitext(raw_path)[0] + '.mp4'
+                                if os.path.exists(final_mp4):
+                                    force_remux_mp4(final_mp4)
+                                    scan_media(final_mp4)
+                                elif os.path.exists(raw_path):
+                                    force_remux_mp4(raw_path)
+                                    scan_media(raw_path)
+                            else:
+                                if os.path.exists(raw_path):
+                                    scan_media(raw_path)
+                print(f"\n✅ Video berhasil diunduh!")
+                return
+            except Exception:
+                if attempt == 3: print(f"\n❌ Gagal mengunduh video setelah 3 percobaan.")
+                else: time.sleep(2)
+    except Exception:
+        pass
+
+def process_single_audio(url, prefix_info="", default_folder="YouTube Music"):
+    # 1. Mengambil Informasi (Mesin Pemandu)
+    ydl_opts_info = ROBUST_OPTS.copy()
+    with yt_dlp.YoutubeDL(ydl_opts_info) as ydl:
+        try:
+            info = ydl.extract_info(url, download=False)
+        except Exception:
+            print(f"{prefix_info} ❌ Gagal membaca info.")
+            return
+            
+        if not info: return
+        
+        album_name = info.get('album')
+        playlist_title = info.get('playlist_title')
+        
+        folder_name = default_folder
+        if album_name:
+            folder_name = clean_filename(album_name)
+        elif playlist_title:
+            folder_name = clean_filename(playlist_title)
+            
+        target_dir = os.path.join(DOWNLOAD_DIR, folder_name)
+        os.makedirs(target_dir, exist_ok=True)
+        
+        video_id = info['id']
+        final_title = info['title']
+        
+        # Nama file original 100% dari Judul YouTube
+        safe_title = clean_filename(final_title)
+        final_mp3_path = os.path.join(target_dir, safe_title + '.mp3')
+        
+        print(f"\n{prefix_info} ⏳ Memproses: {final_title}")
+        
+        temp_tmpl = os.path.join(target_dir, f'temp_dl_{video_id}.%(ext)s')
+        ydl_opts_dl = ROBUST_OPTS.copy()
+        ydl_opts_dl.update({
+            'format': 'bestaudio/best',
+            'outtmpl': temp_tmpl,
+            'writethumbnail': True,
+            'noplaylist': True,
+        })
+        
+        # 2. Mengunduh Audio (Mesin Pengunduh Baru Terpisah agar tidak Crash)
+        download_success = False
+        for attempt in range(1, 4):
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts_dl) as ydl_dl:
+                    ydl_dl.download([url])
+                download_success = True
+                break
+            except Exception:
+                if attempt == 3:
+                    print("❌ Gagal mengunduh data audio mentah.")
+                    return
+                time.sleep(2)
+                
+        if not download_success: return
+                
+        # 3. Merakit MP3 (Solusi Mutlak Playable di Semua Player Android)
+        search_pattern = os.path.join(target_dir, f'temp_dl_{video_id}.*')
+        downloaded_files = glob.glob(search_pattern)
+        
+        raw_audio_file = None
+        downloaded_thumb = None
+        
+        for f in downloaded_files:
+            ext = os.path.splitext(f)[1].lower()
+            if ext in ['.jpg', '.jpeg', '.png', '.webp']:
+                downloaded_thumb = f
+            elif ext not in ['.part', '.ytdl']:
+                raw_audio_file = f
+                
+        if not raw_audio_file or not os.path.exists(raw_audio_file):
+            print("❌ Proses gagal, file audio induk tidak ditemukan.")
+            return
+            
+        print("-> Menyusun ulang struktur audio (MP3 320kbps CBR)...")
+        try:
+            # Perintah FFmpeg ketat untuk menjamin MP3 mulus dibaca Android Media Store
+            cmd = ['ffmpeg', '-y', '-i', raw_audio_file, '-vn', '-c:a', 'libmp3lame', '-ar', '44100', '-ac', '2', '-b:a', '320k', final_mp3_path]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            print("❌ Gagal memanggil FFmpeg untuk penyusunan berkas MP3.")
+            return
+            
+        # 4. Penanaman Metadata (ID3 Tags) & Lirik (LRCLib)
+        if os.path.exists(final_mp3_path):
+            try:
+                from mutagen.mp3 import MP3
+                from mutagen.id3 import ID3, USLT, APIC, TIT2, TPE1, TALB
+                
+                audio = MP3(final_mp3_path, ID3=ID3)
+                if audio.tags is None: audio.add_tags()
+                
+                # Tag Dasar
+                audio.tags.add(TIT2(encoding=3, text=final_title))
+                artist = info.get('artist') or info.get('uploader') or ""
+                artist = re.sub(r'(?i)\s*-\s*topic$', '', artist).strip()
+                audio.tags.add(TPE1(encoding=3, text=artist))
+                if album_name:
+                    audio.tags.add(TALB(encoding=3, text=album_name))
+                    
+                # Sampul Album (Thumbnail)
+                if downloaded_thumb and processing_image_square(downloaded_thumb):
+                    with open(downloaded_thumb, 'rb') as img_f:
+                        audio.tags.add(APIC(encoding=3, mime='image/jpeg', type=3, desc='Cover', data=img_f.read()))
+                        
+                # Lirik LRCLib (Dual-Query: Pintar & Judul Murni)
+                print("-> Menarik lirik langsung dari LRCLib...")
+                lyrics_data = None
+                search_query = build_search_query(info, final_title)
+                
+                try:
+                    req = urllib.request.Request(f"https://lrclib.net/api/search?q={urllib.parse.quote(search_query)}", headers={'User-Agent': 'Mozilla/5.0'})
+                    with urllib.request.urlopen(req, timeout=10) as response:
+                        data = json.loads(response.read().decode())
+                        if data:
+                            for t in data:
+                                if t.get('syncedLyrics'): lyrics_data = t['syncedLyrics']; break
+                            if not lyrics_data and data[0].get('plainLyrics'): lyrics_data = data[0]['plainLyrics']
+                except Exception: pass
+                
+                if not lyrics_data:
+                    try:
+                        clean_title = re.sub(r'(?i)\(.*?official.*?\)', '', final_title)
+                        clean_title = re.sub(r'(?i)\(.*?lyric.*?\)', '', clean_title)
+                        clean_title = re.sub(r'\[.*?\]', '', clean_title).strip()
+                        req = urllib.request.Request(f"https://lrclib.net/api/search?q={urllib.parse.quote(clean_title)}", headers={'User-Agent': 'Mozilla/5.0'})
+                        with urllib.request.urlopen(req, timeout=10) as response:
+                            data = json.loads(response.read().decode())
+                            if data:
+                                for t in data:
+                                    if t.get('syncedLyrics'): lyrics_data = t['syncedLyrics']; break
+                                if not lyrics_data and data[0].get('plainLyrics'): lyrics_data = data[0]['plainLyrics']
+                    except Exception: pass
+                    
+                if lyrics_data:
+                    audio.tags.delall("USLT")
+                    audio.tags.add(USLT(encoding=3, lang='XXX', desc='', text=lyrics_data))
+                    print("✅ Lirik Web LRCLib berhasil ditanamkan.")
+                else:
+                    print("ℹ️ Lirik belum tersedia di database web untuk lagu ini.")
+                    
+                audio.save()
+                print(f"✅ Tersimpan: {safe_title}")
+            except Exception as e:
+                print(f"⚠️ Gagal menyusun tag ID3 internal: {e}")
+                
+        # 5. Membersihkan sampah file temporer (.webm / .m4a / .jpg ori)
+        for f in downloaded_files:
+            if os.path.exists(f): os.remove(f)
+        if raw_audio_file and os.path.exists(raw_audio_file): os.remove(raw_audio_file)
+        
+        scan_media(final_mp3_path)
+
+def music_downloader_interface(is_batch_menu=False):
+    clear_screen()
+    print("="*45)
+    if is_batch_menu:
+        print("🎧 UNDUH MUSIK BATCH 🎧")
+    else:
+        print("🎵 UNDUH MUSIK (SINGLE TRACK) 🎵")
+    print("="*45)
+    url = input("Masukkan URL Musik: ").strip()
+    print("\n🔍 Membaca isi tautan, harap tunggu...")
+    
+    ydl_opts_info = ROBUST_OPTS.copy()
+    ydl_opts_info['extract_flat'] = True
+    
+    with yt_dlp.YoutubeDL(ydl_opts_info) as ydl:
+        try:
+            info = ydl.extract_info(url, download=False)
+        except Exception:
+            print("❌ Gagal membaca tautan utama.")
+            return
+            
+        if not info: return
+        
+        # Auto-deteksi mode: Jika berupa playlist, akan ditarik massal
+        if 'entries' in info:
+            entries = info.get('entries', [])
+            total_songs = len(entries)
+            
+            if total_songs == 0: print("❌ Playlist tidak memiliki lagu."); return
+            
+            playlist_name = info.get('title', 'Playlist_Musik_Massal')
+            safe_playlist_folder = clean_filename(playlist_name)
+            
+            print(f"✅ Ditemukan {total_songs} lagu (Mode Auto-Batch Aktif).")
+            if input("Mulai unduh semua? (y/n): ").lower() == 'y':
+                berhasil = 0
+                for i, entry in enumerate(entries):
+                    if not entry: continue
+                    url_lagu = entry.get('url') or f"https://www.youtube.com/watch?v={entry.get('id')}"
+                    process_single_audio(url_lagu, prefix_info=f"[{i+1}/{total_songs}]", default_folder=safe_playlist_folder)
+                    berhasil += 1
+                print(f"\n🎉 Selesai! ({berhasil}/{total_songs} sukses diproses)")
+            else: print("Dibatalkan.")
+        else:
+            process_single_audio(url, prefix_info="[1/1]")
+
+def main():
+    while True:
+        clear_screen()
+        print("="*45)
+        print("  📱 ALL-IN-ONE TERMUX DOWNLOADER 📱")
+        print("="*45)
+        print("[1] 🎬 Unduh Video")
+        print("[2] 🎵 Unduh Musik Single Track")
+        print("[3] 🎧 Unduh Musik Batch")
+        print("[0] 🚪 Keluar")
+        print("="*45)
+        choice = input("Pilih menu (0-3): ")
+        if choice == '1': download_video(); input("\n👉 Tekan [Enter] untuk kembali ke menu...")
+        elif choice == '2': music_downloader_interface(is_batch_menu=False); input("\n👉 Tekan [Enter] untuk kembali ke menu...")
+        elif choice == '3': music_downloader_interface(is_batch_menu=True); input("\n👉 Tekan [Enter] untuk kembali ke menu...")
+        elif choice == '0': clear_screen(); sys.exit()
+        else: time.sleep(1)
+
+if __name__ == "__main__": main()
