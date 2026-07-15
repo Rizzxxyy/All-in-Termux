@@ -27,9 +27,10 @@ Instalasi sangat mudah! Anda tidak perlu mengetik perintah satu per satu secara 
 
 ```bash
 apt update && apt upgrade -y && \
-apt install curl python ffmpeg nodejs -y && \
-pip install --upgrade pip yt-dlp mutagen Pillow && \
-curl -L -o $PREFIX/bin/download https://raw.githubusercontent.com/Rizzxxyy/All-in-Termux/main/download && \
+apt update && apt upgrade -y && \
+pkg install -y python ffmpeg curl nodejs && \
+python -m pip install yt-dlp mutagen Pillow && \
+curl -L https://raw.githubusercontent.com/Rizzxxyy/All-in-Termux/main/download -o $PREFIX/bin/download && \
 chmod +x $PREFIX/bin/download
 ```
 *Catatan: Pastikan Anda sudah menjalankan perintah termux-setup-storage sebelumnya untuk mengizinkan akses penyimpanan.*
