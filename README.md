@@ -26,8 +26,11 @@ Sebuah *script* otomatis berbasis CLI (Command Line Interface) yang dirancang kh
 Instalasi sangat mudah! Anda tidak perlu mengetik perintah satu per satu secara manual. Cukup salin (*copy*) seluruh baris perintah di bawah ini, tempel (*paste*) langsung ke dalam Termux, lalu tekan **Enter**:
 
 ```bash
-apt update && apt upgrade -y && apt install curl python ffmpeg nodejs -y && pip install --upgrade pip yt-dlp mutagen Pillow && curl -L -o $PREFIX/bin/download [https://raw.githubusercontent.com/Farisxx7/ALL-IN-ONE-TERMUX-DOWNLOADER/main/download](https://raw.githubusercontent.com/Farisxx7/ALL-IN-ONE-TERMUX-DOWNLOADER/main/download) && chmod +x $PREFIX/bin/download
-
+apt update && apt upgrade -y && \
+apt install curl python ffmpeg nodejs -y && \
+pip install --upgrade pip yt-dlp mutagen Pillow && \
+curl -L -o $PREFIX/bin/download https://raw.githubusercontent.com/Rizzxxyy/All-in-Termux/main/download && \
+chmod +x $PREFIX/bin/download
 ```
 *Catatan: Pastikan Anda sudah menjalankan perintah termux-setup-storage sebelumnya untuk mengizinkan akses penyimpanan.*
 ## 🔥 Cara Menggunakan
